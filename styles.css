@@ -943,6 +943,131 @@ input:focus {
   border-top: 1px solid rgba(43, 49, 57, 0.7);
 }
 
+.current-balance-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: rgba(240, 185, 11, 0.08);
+  border: 1px solid rgba(240, 185, 11, 0.28);
+}
+
+.strip-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.strip-value {
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.daily-log-section {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.daily-log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.daily-log-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.daily-log-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--surface);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.daily-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.daily-log-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+  color: var(--text);
+  font-family: inherit;
+  transition: border-color 0.15s ease, transform 0.1s ease;
+}
+
+.daily-log-row:active {
+  transform: scale(0.985);
+}
+
+.daily-log-row.is-profit {
+  border-left: 3px solid var(--profit);
+}
+
+.daily-log-row.is-loss {
+  border-left: 3px solid var(--loss);
+}
+
+.daily-log-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.daily-log-date {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.daily-log-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.daily-log-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.daily-log-pnl {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.daily-log-pct {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 .next-month-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

@@ -19,7 +19,7 @@
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=3">
 </head>
 <body>
   <div class="app-shell">
@@ -127,6 +127,11 @@
             <span class="badge-auto">Tự tính lời/lỗ</span>
           </div>
 
+          <div class="current-balance-strip">
+            <span class="strip-label">Số dư hiện có trong tài khoản</span>
+            <strong class="strip-value text-gold tabular" id="entryCurrentBalance">$200.00</strong>
+          </div>
+
           <form id="pnlForm" class="pnl-form" novalidate>
             <div class="form-row-2">
               <div class="field-group">
@@ -193,6 +198,15 @@
           <div id="otherMonthEntriesWrap" class="other-entries-wrap hidden">
             <div class="other-entries-title">Giao dịch khác ngày trong tháng lịch</div>
             <div id="otherMonthEntriesList" class="other-entries-list"></div>
+          </div>
+
+          <!-- Thống kê chi tiết từng ngày -->
+          <div class="daily-log-section">
+            <div class="daily-log-header">
+              <span class="daily-log-title">Thống kê từng ngày</span>
+              <span class="daily-log-count tabular" id="dailyLogCount">0 ngày</span>
+            </div>
+            <div id="dailyLogList" class="daily-log-list"></div>
           </div>
         </article>
 
@@ -532,6 +546,6 @@
   <!-- Toast Notification -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <script src="./app.js"></script>
+  <script src="./app.js?v=3"></script>
 </body>
 </html>

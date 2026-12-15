@@ -597,11 +597,13 @@
       detail.textContent = `Mốc so sánh hiện tại: ${formatUsd(m.todayRef.prevBalance)} (${m.todayRef.prevLabel}).`;
     }
 
-    // 3. Update live form preview & quick-fill targets
+    // 3. Update current account balance strip & live form preview
+    $('entryCurrentBalance').textContent = formatUsd(m.currentCapital);
     updateBalancePreview();
 
-    // 4. Calendar Grid
+    // 4. Calendar Grid & Daily Breakdown List
     renderCalendar(m);
+    renderDailyLog(m);
 
     // 5. Next Month Projection card
     $('nextStartCapital').textContent = formatUsd(m.nextStartCapital);
@@ -670,6 +672,45 @@
       otherWrap.classList.add('hidden');
       otherList.innerHTML = '';
     }
+  }
+
+  function renderDailyLog(metrics) {
+    const countEl = $('dailyLogCount');
+    const listEl = $('dailyLogList');
+    const records = [...(metrics.timeline || [])].reverse(); // newest first
+
+    countEl.textContent = `${records.length} ngày`;
+
+    if (records.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state">
+          Chưa có ngày nào được ghi nhận trong tháng này.<br>
+          Nhập <strong>Tổng tiền hiện có (USD)</strong> ở trên để bắt đầu thống kê từng ngày.
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = records
+      .map((rec) => {
+        const pnlCents = toCents(rec.pnl);
+        const rowCls = pnlCents > 0 ? 'is-profit' : pnlCents < 0 ? 'is-loss' : '';
+        const pnlCls = pnlCents > 0 ? 'text-profit' : pnlCents < 0 ? 'text-loss' : 'text-muted';
+        const notePart = rec.note ? ` • ${escapeHtml(rec.note)}` : '';
+        return `
+          <button type="button" class="daily-log-row ${rowCls}" data-log-date="${rec.date}">
+            <div class="daily-log-left">
+              <span class="daily-log-date">${formatDateVN(rec.date)}</span>
+              <span class="daily-log-meta tabular">Số dư: ${formatUsd(rec.prevBalance)} → <strong>${formatUsd(rec.balance)}</strong>${notePart}</span>
+            </div>
+            <div class="daily-log-right">
+              <span class="daily-log-pnl tabular ${pnlCls}">${formatSignedUsd(rec.pnl)}</span>
+              <span class="daily-log-pct tabular">${formatPct(rec.pctVsPrev, true)}</span>
+            </div>
+          </button>
+        `;
+      })
+      .join('');
   }
 
   // =========================================================================
@@ -1036,6 +1077,13 @@
       const chip = e.target.closest('[data-other-date]');
       if (!chip) return;
       openDayModal(chip.dataset.otherDate);
+    });
+
+    // Daily Log Row Click -> Day Modal
+    $('dailyLogList').addEventListener('click', (e) => {
+      const row = e.target.closest('.daily-log-row[data-log-date]');
+      if (!row) return;
+      openDayModal(row.dataset.logDate);
     });
 
     // Day Modal: Edit / Delete buttons
