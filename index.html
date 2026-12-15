@@ -19,7 +19,7 @@
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 
-  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./styles.css?v=4">
 </head>
 <body>
   <div class="app-shell">
@@ -40,6 +40,10 @@
         </div>
       </div>
       <div class="header-right">
+        <button type="button" class="pill-cloud offline" id="btnHeaderCloud" aria-label="Tài khoản đồng bộ đám mây">
+          <span class="cloud-dot" id="headerCloudDot"></span>
+          <span id="headerCloudText">Đăng nhập</span>
+        </button>
         <span class="pill-rule" id="headerRuleBadge">2% / ngày</span>
       </div>
     </header>
@@ -342,6 +346,37 @@
 
       <!-- ==================== TAB 3: LỊCH SỬ & CÀI ĐẶT ==================== -->
       <section id="tab-history" class="tab-panel" role="tabpanel" aria-label="Lịch sử và Cài đặt">
+        <!-- 0. Tài khoản & Đồng bộ Đám mây -->
+        <article class="card cloud-card">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow gold">Đồng bộ đa thiết bị</span>
+              <h2 class="card-title">Tài khoản Đám mây</h2>
+            </div>
+            <span class="cloud-status-tag" id="settingsCloudBadge">Chưa đăng nhập</span>
+          </div>
+
+          <div id="settingsCloudGuest">
+            <p class="card-desc">
+              Đăng nhập bằng <strong>Email &amp; Mật khẩu</strong> để tự động đồng bộ lịch sử lời/lỗ giữa iPhone, máy tính và mọi thiết bị khác.
+            </p>
+            <button type="button" class="btn btn-primary btn-block" id="btnOpenAuthFromSettings">
+              Đăng nhập / Đăng ký tài khoản
+            </button>
+          </div>
+
+          <div id="settingsCloudAuthed" class="hidden">
+            <div class="cloud-user-box">
+              <div class="cloud-user-email" id="settingsCloudEmail">--</div>
+              <div class="cloud-sync-meta" id="settingsCloudSyncTime">Đang kiểm tra trạng thái đồng bộ...</div>
+            </div>
+            <div class="modal-actions-row">
+              <button type="button" class="btn btn-gold-outline" id="btnSyncNowSettings">Đồng bộ ngay</button>
+              <button type="button" class="btn btn-secondary" id="btnLogoutSettings">Đăng xuất</button>
+            </div>
+          </div>
+        </article>
+
         <!-- 1. Lịch sử các tháng đã chốt -->
         <article class="card">
           <div class="card-header-row">
@@ -543,9 +578,62 @@
     </div>
   </div>
 
+  <!-- Modal 4: Tài khoản & Đồng bộ Đám mây (Supabase Auth) -->
+  <div class="modal-backdrop hidden" id="authModal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title" id="authModalTitle">Đồng bộ tài khoản</h3>
+        <button type="button" class="icon-close-btn" data-close-modal="authModal" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="modal-body">
+        <!-- Guest view: Login / Register -->
+        <div id="authGuestView">
+          <div class="type-toggle small" role="tablist">
+            <button type="button" class="toggle-btn gold active" id="btnAuthTabLogin" data-auth-mode="login">Đăng nhập</button>
+            <button type="button" class="toggle-btn gold" id="btnAuthTabSignup" data-auth-mode="signup">Đăng ký mới</button>
+          </div>
+
+          <div class="auth-alert hidden" id="authAlert"></div>
+
+          <form id="authForm" novalidate>
+            <div class="field-group">
+              <label for="authEmail">Email</label>
+              <input type="email" id="authEmail" autocomplete="email" placeholder="ban@example.com" required>
+            </div>
+            <div class="field-group">
+              <label for="authPassword">Mật khẩu (tối thiểu 6 ký tự)</label>
+              <input type="password" id="authPassword" autocomplete="current-password" minlength="6" placeholder="••••••••" required>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block" id="btnAuthSubmit">Đăng nhập</button>
+          </form>
+
+          <p class="auth-footnote">
+            Dữ liệu hiện có trên máy sẽ tự động tải lên đám mây nếu đây là tài khoản mới.
+          </p>
+        </div>
+
+        <!-- Logged-in view -->
+        <div id="authAuthedView" class="hidden">
+          <div class="cloud-user-box">
+            <span class="eyebrow gold">Đang đăng nhập</span>
+            <div class="cloud-user-email" id="modalCloudEmail">--</div>
+            <div class="cloud-sync-meta" id="modalCloudSyncMeta">Đã đồng bộ</div>
+          </div>
+          <p class="modal-text muted">
+            Mọi thay đổi bạn lưu sẽ tự động đồng bộ lên đám mây. Mở link LoiLai trên thiết bị khác và đăng nhập đúng email này để xem toàn bộ lịch sử.
+          </p>
+          <div class="data-actions">
+            <button type="button" class="btn btn-gold-outline btn-block" id="btnSyncNowModal">Đồng bộ ngay bây giờ</button>
+            <button type="button" class="btn btn-danger-outline btn-block" id="btnLogoutModal">Đăng xuất</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <script src="./app.js?v=3"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>

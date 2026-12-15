@@ -12,6 +12,10 @@
   'use strict';
 
   const STORAGE_KEY = 'loilai_app_state_v1';
+  const AUTH_SESSION_KEY = 'loilai_auth_session_v1';
+  const SYNC_META_KEY = 'loilai_sync_meta_v1';
+  const SUPABASE_URL = 'https://iwhbftoslfrijtqdhdxc.supabase.co';
+  const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_Gs9NWgVSg8T5hp1areLEsw_fzVa2_za';
 
   // =========================================================================
   // Exact Decimal & Formatting Helpers
@@ -138,7 +142,8 @@
         startCapital: 200,
         entries: [] // Each item: { id, date: 'YYYY-MM-DD', balance: number, note: string, updatedAt: ISO }
       },
-      history: []
+      history: [],
+      updatedAt: null
     };
   }
 
@@ -227,7 +232,8 @@
       version: 2,
       settings: cleanSettings,
       currentMonth: cleanCurrentMonth,
-      history: cleanHistory
+      history: cleanHistory,
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null
     };
   }
 
@@ -236,7 +242,7 @@
       const saved = localStorage.getItem(STORAGE_KEY);
       if (!saved) {
         const init = createDefaultState();
-        saveState(init);
+        saveState(init, { skipCloud: true });
         return init;
       }
       const clean = sanitizeState(JSON.parse(saved));
@@ -247,12 +253,19 @@
     }
   }
 
-  function saveState(nextState) {
+  function saveState(nextState, options = {}) {
+    const skipCloud = Boolean(options.skipCloud);
+    if (!skipCloud) {
+      nextState.updatedAt = new Date().toISOString();
+    }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
     } catch (err) {
       console.error('Failed to save state:', err);
       showToast('Không thể lưu dữ liệu vào bộ nhớ trình duyệt.', 'error');
+    }
+    if (!skipCloud && typeof scheduleCloudPush === 'function') {
+      scheduleCloudPush();
     }
   }
 
@@ -974,6 +987,490 @@
     renderLiveTab();
     renderProjectionTab();
     renderHistoryAndSettingsTab();
+    renderCloudUI();
+  }
+
+  // =========================================================================
+  // Supabase Auth & Real-Time Cross-Device Cloud Sync (Zero-Dependency REST)
+  // =========================================================================
+  let authSession = loadAuthSession();
+  let syncMeta = loadSyncMeta();
+  let cloudUiStatus = authSession ? 'synced' : 'logged_out'; // 'logged_out' | 'syncing' | 'synced' | 'pending'
+  let authMode = 'login'; // 'login' | 'signup'
+  let isSyncingCloud = false;
+  let pushDebounceTimer = null;
+
+  function loadAuthSession() {
+    try {
+      const raw = localStorage.getItem(AUTH_SESSION_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.access_token && parsed.user && parsed.user.id) {
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveAuthSession(session) {
+    authSession = session;
+    try {
+      if (session) {
+        localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session));
+      } else {
+        localStorage.removeItem(AUTH_SESSION_KEY);
+      }
+    } catch (err) {
+      console.error('Failed to persist auth session:', err);
+    }
+  }
+
+  function loadSyncMeta() {
+    try {
+      const raw = localStorage.getItem(SYNC_META_KEY);
+      if (!raw) return { lastSyncedAt: null, lastSyncedUserId: null, pendingPush: false };
+      const parsed = JSON.parse(raw);
+      return {
+        lastSyncedAt: parsed.lastSyncedAt || null,
+        lastSyncedUserId: parsed.lastSyncedUserId || null,
+        pendingPush: Boolean(parsed.pendingPush)
+      };
+    } catch {
+      return { lastSyncedAt: null, lastSyncedUserId: null, pendingPush: false };
+    }
+  }
+
+  function saveSyncMeta(nextMeta) {
+    syncMeta = { ...syncMeta, ...nextMeta };
+    try {
+      localStorage.setItem(SYNC_META_KEY, JSON.stringify(syncMeta));
+    } catch (err) {
+      console.error('Failed to persist sync meta:', err);
+    }
+  }
+
+  function hasMeaningfulData(st) {
+    if (!st || !st.currentMonth || !st.settings) return false;
+    return (
+      (Array.isArray(st.currentMonth.entries) && st.currentMonth.entries.length > 0) ||
+      (Array.isArray(st.history) && st.history.length > 0) ||
+      round2(st.currentMonth.startCapital) !== 200 ||
+      round2(st.settings.dailyTargetPct) !== 2 ||
+      round2(st.settings.dailyStopLossPct) !== 2 ||
+      st.settings.targetTradingDays !== 30
+    );
+  }
+
+  function formatSyncTimeVN(isoStr) {
+    if (!isoStr) return 'Chưa đồng bộ';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return 'Đã đồng bộ';
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())} • ${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`;
+  }
+
+  function setCloudStatus(nextStatus) {
+    cloudUiStatus = nextStatus;
+    renderCloudUI();
+  }
+
+  function renderCloudUI() {
+    const headerBtn = $('btnHeaderCloud');
+    const headerText = $('headerCloudText');
+    const settingsBadge = $('settingsCloudBadge');
+    const settingsGuest = $('settingsCloudGuest');
+    const settingsAuthed = $('settingsCloudAuthed');
+    const authGuest = $('authGuestView');
+    const authAuthed = $('authAuthedView');
+
+    if (!headerBtn) return;
+
+    if (!authSession) {
+      headerBtn.className = 'pill-cloud offline';
+      headerText.textContent = 'Đăng nhập';
+      settingsBadge.className = 'cloud-status-tag';
+      settingsBadge.textContent = 'Chưa đăng nhập';
+      settingsGuest.classList.remove('hidden');
+      settingsAuthed.classList.add('hidden');
+      authGuest.classList.remove('hidden');
+      authAuthed.classList.add('hidden');
+      return;
+    }
+
+    const email = authSession.user.email || 'Tài khoản';
+    const syncTimeText = syncMeta.lastSyncedAt
+      ? `Đồng bộ gần nhất: ${formatSyncTimeVN(syncMeta.lastSyncedAt)}`
+      : 'Đang chờ đồng bộ...';
+
+    settingsGuest.classList.add('hidden');
+    settingsAuthed.classList.remove('hidden');
+    authGuest.classList.add('hidden');
+    authAuthed.classList.remove('hidden');
+
+    $('settingsCloudEmail').textContent = email;
+    $('modalCloudEmail').textContent = email;
+
+    if (cloudUiStatus === 'syncing') {
+      headerBtn.className = 'pill-cloud syncing';
+      headerText.textContent = 'Đang lưu...';
+      settingsBadge.className = 'cloud-status-tag syncing';
+      settingsBadge.textContent = 'Đang đồng bộ...';
+      $('settingsCloudSyncTime').textContent = 'Đang kết nối máy chủ đám mây...';
+      $('modalCloudSyncMeta').textContent = 'Đang đồng bộ dữ liệu...';
+    } else if (cloudUiStatus === 'pending') {
+      headerBtn.className = 'pill-cloud pending';
+      headerText.textContent = 'Chờ mạng';
+      settingsBadge.className = 'cloud-status-tag pending';
+      settingsBadge.textContent = 'Chờ mạng';
+      $('settingsCloudSyncTime').textContent = 'Đã lưu trên máy • Sẽ tự đồng bộ khi có mạng';
+      $('modalCloudSyncMeta').textContent = 'Có thay đổi chưa đẩy lên mây (đang chờ mạng)';
+    } else {
+      headerBtn.className = 'pill-cloud synced';
+      headerText.textContent = 'Đã đồng bộ';
+      settingsBadge.className = 'cloud-status-tag synced';
+      settingsBadge.textContent = 'Đã đồng bộ';
+      $('settingsCloudSyncTime').textContent = syncTimeText;
+      $('modalCloudSyncMeta').textContent = syncTimeText;
+    }
+  }
+
+  function showAuthAlert(message, type = 'error') {
+    const el = $('authAlert');
+    if (!el) return;
+    if (!message) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.textContent = message;
+    el.className = `auth-alert ${type}`;
+  }
+
+  function setAuthMode(mode) {
+    authMode = mode === 'signup' ? 'signup' : 'login';
+    $('btnAuthTabLogin').classList.toggle('active', authMode === 'login');
+    $('btnAuthTabSignup').classList.toggle('active', authMode === 'signup');
+    $('btnAuthSubmit').textContent = authMode === 'signup' ? 'Tạo tài khoản mới' : 'Đăng nhập';
+    $('authPassword').setAttribute('autocomplete', authMode === 'signup' ? 'new-password' : 'current-password');
+    showAuthAlert('');
+  }
+
+  function translateSupabaseAuthError(errMsg) {
+    const lower = String(errMsg || '').toLowerCase();
+    if (lower.includes('invalid login credentials')) return 'Sai email hoặc mật khẩu. Vui lòng kiểm tra lại.';
+    if (lower.includes('email not confirmed')) return 'Email chưa được xác nhận. Hãy mở hộp thư (và mục Spam), bấm link xác nhận từ Supabase rồi đăng nhập lại.';
+    if (lower.includes('user already registered')) return 'Email này đã được đăng ký. Hãy chuyển sang mục Đăng nhập.';
+    if (lower.includes('password should be at least')) return 'Mật khẩu phải có ít nhất 6 ký tự.';
+    if (lower.includes('unable to validate email') || lower.includes('invalid email')) return 'Địa chỉ email không hợp lệ.';
+    if (lower.includes('rate limit') || lower.includes('too many requests')) return 'Bạn thao tác quá nhanh, vui lòng đợi vài phút rồi thử lại.';
+    return errMsg || 'Không thể kết nối máy chủ. Vui lòng kiểm tra kết nối mạng.';
+  }
+
+  async function supabaseAuthRequest(path, body, accessToken) {
+    const headers = {
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      'Content-Type': 'application/json'
+    };
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+    }
+    const res = await fetch(`${SUPABASE_URL}/auth/v1${path}`, {
+      method: 'POST',
+      headers,
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const text = await res.text();
+    let json = {};
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      json = {};
+    }
+    if (!res.ok) {
+      const msg = json.msg || json.error_description || json.message || json.error || `HTTP ${res.status}`;
+      const error = new Error(msg);
+      error.status = res.status;
+      throw error;
+    }
+    return json;
+  }
+
+  function normalizeSessionPayload(data) {
+    if (!data || !data.access_token || !data.user) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiresAt = data.expires_at || (data.expires_in ? nowSec + Number(data.expires_in) : nowSec + 3600);
+    return {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token,
+      expires_at: expiresAt,
+      user: {
+        id: data.user.id,
+        email: data.user.email
+      }
+    };
+  }
+
+  async function ensureFreshSession() {
+    if (!authSession) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (authSession.expires_at && nowSec < authSession.expires_at - 60) {
+      return authSession;
+    }
+    if (!authSession.refresh_token) return authSession;
+
+    try {
+      const refreshed = await supabaseAuthRequest('/token?grant_type=refresh_token', {
+        refresh_token: authSession.refresh_token
+      });
+      const next = normalizeSessionPayload(refreshed);
+      if (next) {
+        saveAuthSession(next);
+        return next;
+      }
+      return authSession;
+    } catch (err) {
+      if (err && (err.status === 400 || err.status === 401)) {
+        saveAuthSession(null);
+        setCloudStatus('logged_out');
+        showToast('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.', 'error');
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async function fetchCloudState(session) {
+    const url = `${SUPABASE_URL}/rest/v1/loilai_user_states?user_id=eq.${encodeURIComponent(session.user.id)}&select=state,updated_at`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${session.access_token}`,
+        Accept: 'application/json'
+      }
+    });
+    if (!res.ok) {
+      const err = new Error(`Cloud fetch failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const rows = await res.json();
+    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  }
+
+  async function upsertCloudState(session, stateObj) {
+    const url = `${SUPABASE_URL}/rest/v1/loilai_user_states?on_conflict=user_id`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${session.access_token}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=representation'
+      },
+      body: JSON.stringify({
+        user_id: session.user.id,
+        state: stateObj
+      })
+    });
+    if (!res.ok) {
+      const err = new Error(`Cloud save failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    const rows = await res.json();
+    return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+  }
+
+  function scheduleCloudPush() {
+    if (!authSession) return;
+    saveSyncMeta({
+      pendingPush: true,
+      lastSyncedUserId: authSession.user.id
+    });
+    if (pushDebounceTimer) clearTimeout(pushDebounceTimer);
+    pushDebounceTimer = setTimeout(() => {
+      pushCurrentStateToCloud();
+    }, 450);
+  }
+
+  async function pushCurrentStateToCloud() {
+    if (!authSession) return;
+    if (!navigator.onLine) {
+      setCloudStatus('pending');
+      return;
+    }
+    try {
+      setCloudStatus('syncing');
+      const session = await ensureFreshSession();
+      if (!session) return;
+      const savedRow = await upsertCloudState(session, state);
+      const serverTs = (savedRow && savedRow.updated_at) || new Date().toISOString();
+      state.updatedAt = serverTs;
+      saveState(state, { skipCloud: true });
+      saveSyncMeta({
+        lastSyncedAt: serverTs,
+        lastSyncedUserId: session.user.id,
+        pendingPush: false
+      });
+      setCloudStatus('synced');
+    } catch (err) {
+      console.warn('Cloud push deferred:', err);
+      setCloudStatus('pending');
+    }
+  }
+
+  async function syncWithCloud({ onLogin = false, silent = false } = {}) {
+    if (!authSession || isSyncingCloud) return;
+    if (!navigator.onLine) {
+      setCloudStatus(syncMeta.pendingPush ? 'pending' : 'synced');
+      if (!silent) showToast('Thiết bị đang ngoại tuyến. Sẽ tự đồng bộ khi có mạng.', 'info');
+      return;
+    }
+
+    isSyncingCloud = true;
+    setCloudStatus('syncing');
+
+    try {
+      const session = await ensureFreshSession();
+      if (!session) return;
+
+      const remote = await fetchCloudState(session);
+      const isSameUser = syncMeta.lastSyncedUserId === session.user.id;
+
+      if (!remote || !remote.state || !remote.state.currentMonth) {
+        // Brand new cloud account -> upload current local state so nothing is lost
+        const savedRow = await upsertCloudState(session, state);
+        const serverTs = (savedRow && savedRow.updated_at) || new Date().toISOString();
+        state.updatedAt = serverTs;
+        saveState(state, { skipCloud: true });
+        saveSyncMeta({
+          lastSyncedAt: serverTs,
+          lastSyncedUserId: session.user.id,
+          pendingPush: false
+        });
+        setCloudStatus('synced');
+        if (!silent) showToast('Đã sao lưu dữ liệu hiện có lên đám mây!', 'success');
+        return;
+      }
+
+      const remoteState = sanitizeState(remote.state);
+      const remoteTs = remote.updated_at || remoteState.updatedAt || new Date().toISOString();
+      const remoteMs = Date.parse(remoteTs) || 0;
+      const localMs = Date.parse(state.updatedAt || '') || 0;
+
+      const shouldPushLocal =
+        (syncMeta.pendingPush && isSameUser) ||
+        (onLogin && hasMeaningfulData(state) && !hasMeaningfulData(remoteState)) ||
+        (!onLogin && isSameUser && localMs > remoteMs + 1000);
+
+      if (shouldPushLocal) {
+        const savedRow = await upsertCloudState(session, state);
+        const serverTs = (savedRow && savedRow.updated_at) || new Date().toISOString();
+        state.updatedAt = serverTs;
+        saveState(state, { skipCloud: true });
+        saveSyncMeta({
+          lastSyncedAt: serverTs,
+          lastSyncedUserId: session.user.id,
+          pendingPush: false
+        });
+        setCloudStatus('synced');
+        if (!silent) showToast('Đã đồng bộ thay đổi lên đám mây.', 'success');
+      } else {
+        // Pull cloud state onto this device
+        remoteState.updatedAt = remoteTs;
+        state = remoteState;
+        saveState(state, { skipCloud: true });
+        saveSyncMeta({
+          lastSyncedAt: new Date().toISOString(),
+          lastSyncedUserId: session.user.id,
+          pendingPush: false
+        });
+        setCloudStatus('synced');
+        renderAll();
+        if (!silent) showToast('Đã tải dữ liệu mới nhất từ đám mây!', 'success');
+      }
+    } catch (err) {
+      console.warn('Cloud sync failed:', err);
+      setCloudStatus(syncMeta.pendingPush ? 'pending' : 'synced');
+      if (!silent) showToast('Không thể đồng bộ lúc này, vui lòng thử lại sau.', 'error');
+    } finally {
+      isSyncingCloud = false;
+    }
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    const email = $('authEmail').value.trim();
+    const password = $('authPassword').value;
+    const submitBtn = $('btnAuthSubmit');
+
+    if (!email || !email.includes('@')) {
+      showAuthAlert('Vui lòng nhập địa chỉ email hợp lệ.', 'error');
+      return;
+    }
+    if (!password || password.length < 6) {
+      showAuthAlert('Mật khẩu cần tối thiểu 6 ký tự.', 'error');
+      return;
+    }
+
+    showAuthAlert('');
+    submitBtn.disabled = true;
+    const prevLabel = submitBtn.textContent;
+    submitBtn.textContent = authMode === 'signup' ? 'Đang tạo tài khoản...' : 'Đang đăng nhập...';
+
+    try {
+      if (authMode === 'signup') {
+        const data = await supabaseAuthRequest('/signup', { email, password });
+        const session = normalizeSessionPayload(data);
+        if (session) {
+          saveAuthSession(session);
+          $('authPassword').value = '';
+          closeModal('authModal');
+          await syncWithCloud({ onLogin: true, silent: false });
+        } else if (data && data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+          showAuthAlert('Email này đã được đăng ký. Hãy chuyển sang mục Đăng nhập.', 'error');
+        } else {
+          setAuthMode('login');
+          showAuthAlert(
+            'Đăng ký thành công! Hãy mở email (kiểm tra cả mục Spam) bấm link xác nhận từ Supabase, rồi bấm Đăng nhập bên dưới.',
+            'success'
+          );
+        }
+      } else {
+        const data = await supabaseAuthRequest('/token?grant_type=password', { email, password });
+        const session = normalizeSessionPayload(data);
+        if (!session) throw new Error('Không nhận được phiên đăng nhập.');
+        saveAuthSession(session);
+        $('authPassword').value = '';
+        closeModal('authModal');
+        await syncWithCloud({ onLogin: true, silent: false });
+      }
+    } catch (err) {
+      showAuthAlert(translateSupabaseAuthError(err.message), 'error');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = authMode === 'signup' ? 'Tạo tài khoản mới' : 'Đăng nhập';
+    }
+  }
+
+  async function handleLogout() {
+    if (syncMeta.pendingPush && navigator.onLine) {
+      await pushCurrentStateToCloud();
+    }
+    if (authSession && authSession.access_token) {
+      try {
+        await supabaseAuthRequest('/logout', null, authSession.access_token);
+      } catch {
+        // Best-effort remote logout
+      }
+    }
+    saveAuthSession(null);
+    saveSyncMeta({ pendingPush: false, lastSyncedUserId: null });
+    setCloudStatus('logged_out');
+    closeModal('authModal');
+    showToast('Đã đăng xuất. Dữ liệu của bạn vẫn an toàn trên đám mây.', 'info');
   }
 
   // =========================================================================
@@ -1353,6 +1850,42 @@
       showToast('Đã đặt lại toàn bộ dữ liệu về mặc định.', 'info');
     });
 
+    // Cloud Auth & Sync Events
+    $('btnHeaderCloud').addEventListener('click', () => {
+      showAuthAlert('');
+      renderCloudUI();
+      openModal('authModal');
+    });
+
+    $('btnOpenAuthFromSettings').addEventListener('click', () => {
+      showAuthAlert('');
+      setAuthMode('login');
+      renderCloudUI();
+      openModal('authModal');
+    });
+
+    $('btnAuthTabLogin').addEventListener('click', () => setAuthMode('login'));
+    $('btnAuthTabSignup').addEventListener('click', () => setAuthMode('signup'));
+    $('authForm').addEventListener('submit', handleAuthSubmit);
+
+    $('btnSyncNowSettings').addEventListener('click', () => syncWithCloud({ silent: false }));
+    $('btnSyncNowModal').addEventListener('click', () => syncWithCloud({ silent: false }));
+    $('btnLogoutSettings').addEventListener('click', handleLogout);
+    $('btnLogoutModal').addEventListener('click', handleLogout);
+
+    // Auto-sync when app returns to foreground or comes back online
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && authSession) {
+        syncWithCloud({ silent: true });
+      }
+    });
+
+    window.addEventListener('online', () => {
+      if (authSession) {
+        syncWithCloud({ silent: true });
+      }
+    });
+
     // Close modals via close buttons or backdrop tap
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
       btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
@@ -1386,6 +1919,9 @@
     bindEvents();
     renderAll();
     registerServiceWorker();
+    if (authSession) {
+      syncWithCloud({ silent: true });
+    }
   }
 
   document.addEventListener('DOMContentLoaded', init);
