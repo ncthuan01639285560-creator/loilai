@@ -1,5 +1,8 @@
 /* ==========================================================================
    LoiLai — Core Application Logic (Vanilla JS, Zero Dependencies)
+   - Daily Account Balance Snapshot mode:
+     User inputs current total account balance -> app auto-compares with
+     previous recorded day (or startCapital) to calculate daily PnL.
    - Exact cent-based arithmetic to prevent IEEE-754 floating-point drift
    - Monthly compounding (fixed daily target & stop-loss from month start capital)
    - LocalStorage persistence + JSON Export/Import + Service Worker registration
@@ -35,9 +38,8 @@
     return fromCents(toCents(a) + toCents(b));
   }
 
-  function sumEntriesUsd(entries) {
-    const totalCents = (entries || []).reduce((acc, item) => acc + toCents(item.amount), 0);
-    return fromCents(totalCents);
+  function subUsd(a, b) {
+    return fromCents(toCents(a) - toCents(b));
   }
 
   function formatNumber(val, decimals = 2) {
@@ -114,16 +116,16 @@
   }
 
   function generateId() {
-    return `tx_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return `bal_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
   // =========================================================================
-  // Default State & Persistence
+  // Default State, Migration & Persistence
   // =========================================================================
   function createDefaultState() {
     const now = new Date();
     return {
-      version: 1,
+      version: 2,
       settings: {
         dailyTargetPct: 2,
         dailyStopLossPct: 2,
@@ -134,10 +136,61 @@
         year: now.getFullYear(),
         month: now.getMonth() + 1, // 1..12
         startCapital: 200,
-        entries: []
+        entries: [] // Each item: { id, date: 'YYYY-MM-DD', balance: number, note: string, updatedAt: ISO }
       },
       history: []
     };
+  }
+
+  function migrateAndSanitizeEntries(rawEntries, startCapital) {
+    if (!Array.isArray(rawEntries) || rawEntries.length === 0) return [];
+
+    // Check if entries already use the v2 balance snapshot format
+    const hasBalanceFormat = rawEntries.some((e) => e && Number.isFinite(Number(e.balance)));
+
+    if (hasBalanceFormat) {
+      // Deduplicate by date (keep latest entry for each date)
+      const byDate = new Map();
+      for (const e of rawEntries) {
+        if (!e || typeof e.date !== 'string' || !Number.isFinite(Number(e.balance))) continue;
+        byDate.set(e.date, {
+          id: typeof e.id === 'string' && e.id ? e.id : generateId(),
+          date: e.date,
+          balance: Math.max(0, round2(e.balance)),
+          note: typeof e.note === 'string' ? e.note.slice(0, 100) : '',
+          updatedAt: e.updatedAt || e.createdAt || new Date().toISOString()
+        });
+      }
+      return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    // Migrate v1 PnL-delta entries -> daily closing balance snapshots
+    const grouped = new Map();
+    for (const e of rawEntries) {
+      if (!e || typeof e.date !== 'string' || !Number.isFinite(Number(e.amount))) continue;
+      if (!grouped.has(e.date)) grouped.set(e.date, []);
+      grouped.get(e.date).push(e);
+    }
+
+    const sortedDates = Array.from(grouped.keys()).sort();
+    let runningBalance = round2(startCapital);
+    const snapshots = [];
+
+    for (const date of sortedDates) {
+      const items = grouped.get(date);
+      const dayCents = items.reduce((acc, item) => acc + toCents(item.amount), 0);
+      runningBalance = Math.max(0, addUsd(runningBalance, fromCents(dayCents)));
+      const notes = items.map((i) => (i.note || '').trim()).filter(Boolean).join('; ');
+      snapshots.push({
+        id: items[items.length - 1].id || generateId(),
+        date,
+        balance: runningBalance,
+        note: notes.slice(0, 100),
+        updatedAt: items[items.length - 1].createdAt || new Date().toISOString()
+      });
+    }
+
+    return snapshots;
   }
 
   function sanitizeState(raw) {
@@ -157,31 +210,21 @@
       targetTradingDays: Number.isInteger(targetTradingDays) && targetTradingDays >= 1 && targetTradingDays <= 31 ? targetTradingDays : 30
     };
 
-    const startCap = Number(cm.startCapital);
-    const cleanEntries = Array.isArray(cm.entries)
-      ? cm.entries
-          .filter((e) => e && typeof e.date === 'string' && Number.isFinite(Number(e.amount)))
-          .map((e) => ({
-            id: typeof e.id === 'string' && e.id ? e.id : generateId(),
-            date: e.date,
-            amount: round2(e.amount),
-            note: typeof e.note === 'string' ? e.note.slice(0, 100) : '',
-            createdAt: e.createdAt || new Date().toISOString()
-          }))
-      : [];
+    const startCapNum = Number(cm.startCapital);
+    const cleanStartCapital = Number.isFinite(startCapNum) && startCapNum >= 0 ? round2(startCapNum) : 200;
 
     const cleanCurrentMonth = {
       monthIndex: Number.isInteger(cm.monthIndex) && cm.monthIndex >= 1 ? cm.monthIndex : 1,
       year: Number.isInteger(cm.year) && cm.year >= 2000 && cm.year <= 2100 ? cm.year : fallback.currentMonth.year,
       month: Number.isInteger(cm.month) && cm.month >= 1 && cm.month <= 12 ? cm.month : fallback.currentMonth.month,
-      startCapital: Number.isFinite(startCap) && startCap >= 0 ? round2(startCap) : 200,
-      entries: cleanEntries
+      startCapital: cleanStartCapital,
+      entries: migrateAndSanitizeEntries(cm.entries, cleanStartCapital)
     };
 
     const cleanHistory = Array.isArray(raw.history) ? raw.history : [];
 
     return {
-      version: 1,
+      version: 2,
       settings: cleanSettings,
       currentMonth: cleanCurrentMonth,
       history: cleanHistory
@@ -196,7 +239,8 @@
         saveState(init);
         return init;
       }
-      return sanitizeState(JSON.parse(saved));
+      const clean = sanitizeState(JSON.parse(saved));
+      return clean;
     } catch (err) {
       console.error('Failed to load state:', err);
       return createDefaultState();
@@ -213,15 +257,69 @@
   }
 
   // =========================================================================
-  // Core Financial Calculations (Monthly Compounding)
+  // Core Financial Calculations (Daily Balance Comparison + Monthly Compounding)
   // =========================================================================
+  function buildBalanceTimeline(startCapital, entries) {
+    const sorted = [...(entries || [])].sort((a, b) => a.date.localeCompare(b.date));
+    const timeline = [];
+    const byDate = {};
+
+    let prevBalance = round2(startCapital);
+    let prevLabel = 'Vốn đầu tháng';
+
+    for (const item of sorted) {
+      const bal = round2(item.balance);
+      const pnl = subUsd(bal, prevBalance);
+      const pctVsPrev = prevBalance > 0 ? round2((pnl / prevBalance) * 100) : 0;
+
+      const record = {
+        ...item,
+        balance: bal,
+        prevBalance,
+        prevLabel,
+        pnl,
+        pctVsPrev
+      };
+
+      timeline.push(record);
+      byDate[item.date] = record;
+
+      prevBalance = bal;
+      prevLabel = `Ngày ${formatDateVN(item.date)}`;
+    }
+
+    const latestBalance = timeline.length > 0 ? timeline[timeline.length - 1].balance : round2(startCapital);
+
+    return { timeline, byDate, latestBalance };
+  }
+
+  function getPreviousReferenceForDate(st, targetDateISO) {
+    const sorted = [...(st.currentMonth.entries || [])].sort((a, b) => a.date.localeCompare(b.date));
+    let prevBalance = round2(st.currentMonth.startCapital);
+    let prevLabel = 'Vốn đầu tháng';
+
+    for (const item of sorted) {
+      if (item.date < targetDateISO) {
+        prevBalance = round2(item.balance);
+        prevLabel = `Ngày ${formatDateVN(item.date)}`;
+      } else {
+        break;
+      }
+    }
+
+    const existing = sorted.find((item) => item.date === targetDateISO) || null;
+    return { prevBalance, prevLabel, existing };
+  }
+
   function computeCurrentMonthMetrics(st) {
     const cm = st.currentMonth;
     const set = st.settings;
 
     const startCapital = round2(cm.startCapital);
-    const totalPnl = sumEntriesUsd(cm.entries);
-    const currentCapital = addUsd(startCapital, totalPnl);
+    const { timeline, byDate, latestBalance } = buildBalanceTimeline(startCapital, cm.entries);
+
+    const currentCapital = latestBalance;
+    const totalPnl = subUsd(currentCapital, startCapital);
 
     // Fixed daily goals for the whole month based on startCapital
     const dailyTargetUsd = round2(startCapital * (set.dailyTargetPct / 100));
@@ -232,10 +330,11 @@
     const rawProgressPct = monthlyTargetUsd > 0 ? round2((totalPnl / monthlyTargetUsd) * 100) : 0;
     const barProgressPct = Math.max(0, Math.min(100, rawProgressPct));
 
-    // Today's PnL
+    // Today's auto-calculated PnL from balance snapshot
     const todayISO = getTodayISO();
-    const todayEntries = cm.entries.filter((e) => e.date === todayISO);
-    const todayPnl = sumEntriesUsd(todayEntries);
+    const todayRecord = byDate[todayISO] || null;
+    const todayPnl = todayRecord ? todayRecord.pnl : 0;
+    const todayRef = getPreviousReferenceForDate(st, todayISO);
 
     // Real-time Next Month Projections based on currentCapital
     const nextStartCapital = round2(currentCapital);
@@ -243,20 +342,13 @@
     const nextDailyTargetUsd = round2(nextEffectiveBase * (set.dailyTargetPct / 100));
     const nextDailyStopLossUsd = round2(nextEffectiveBase * (set.dailyStopLossPct / 100));
 
-    // Daily grouped map
-    const byDate = {};
-    for (const entry of cm.entries) {
-      if (!byDate[entry.date]) byDate[entry.date] = [];
-      byDate[entry.date].push(entry);
-    }
-
     let winDays = 0;
     let lossDays = 0;
     let flatDays = 0;
-    for (const dateKey of Object.keys(byDate)) {
-      const dayCents = toCents(sumEntriesUsd(byDate[dateKey]));
-      if (dayCents > 0) winDays++;
-      else if (dayCents < 0) lossDays++;
+    for (const rec of timeline) {
+      const c = toCents(rec.pnl);
+      if (c > 0) winDays++;
+      else if (c < 0) lossDays++;
       else flatDays++;
     }
 
@@ -275,11 +367,13 @@
       rawProgressPct,
       barProgressPct,
       todayISO,
-      todayEntries,
+      todayRecord,
       todayPnl,
+      todayRef,
       nextStartCapital,
       nextDailyTargetUsd,
       nextDailyStopLossUsd,
+      timeline,
       byDate,
       winDays,
       lossDays,
@@ -316,7 +410,7 @@
     }
 
     const finalCapital = rows.length ? rows[rows.length - 1].endCapital : start;
-    const totalProfit = addUsd(finalCapital, -start);
+    const totalProfit = subUsd(finalCapital, start);
     const multiplier = start > 0 ? round2(finalCapital / start) : 0;
 
     return {
@@ -333,8 +427,6 @@
   // Application State & UI References
   // =========================================================================
   let state = loadState();
-  let entryType = 'profit';
-  let editEntryType = 'profit';
   let selectedDayISO = null;
 
   const $ = (id) => document.getElementById(id);
@@ -352,7 +444,7 @@
       el.style.opacity = '0';
       el.style.transition = 'opacity 0.2s ease';
       setTimeout(() => el.remove(), 220);
-    }, 2600);
+    }, 2800);
   }
 
   // =========================================================================
@@ -373,6 +465,64 @@
     if (!anyOpen) {
       document.body.style.overflow = '';
     }
+  }
+
+  // =========================================================================
+  // Live Balance Preview inside Entry Form
+  // =========================================================================
+  function updateBalancePreview() {
+    const m = computeCurrentMonthMetrics(state);
+    const dateVal = $('entryDate').value || getTodayISO();
+    const ref = getPreviousReferenceForDate(state, dateVal);
+
+    const targetBalance = addUsd(ref.prevBalance, m.dailyTargetUsd);
+    const stopBalance = Math.max(0, subUsd(ref.prevBalance, m.dailyStopLossUsd));
+
+    $('entryRefHint').textContent = `So với ${ref.prevLabel}: ${formatUsd(ref.prevBalance)}`;
+    $('entryBalance').placeholder = targetBalance.toFixed(2);
+    $('btnQuickTarget').textContent = `Đạt target (${formatUsd(targetBalance)})`;
+    $('btnQuickStopLoss').textContent = `Chạm cắt lỗ (${formatUsd(stopBalance)})`;
+
+    $('btnSubmitPnl').textContent = ref.existing
+      ? 'Cập nhật số dư ngày này'
+      : 'Lưu số dư & Tự tính lời/lỗ';
+
+    const previewEl = $('balancePreview');
+    const labelEl = $('previewLabel');
+    const subEl = $('previewSub');
+    const diffEl = $('previewDiff');
+
+    const rawText = $('entryBalance').value.trim();
+    const entered = parseFloat(rawText);
+
+    if (rawText === '' || !Number.isFinite(entered) || entered < 0) {
+      previewEl.className = 'balance-preview neutral';
+      labelEl.textContent = `So với ${ref.prevLabel} (${formatUsd(ref.prevBalance)})`;
+      subEl.textContent = ref.existing
+        ? `Ngày này đang lưu ${formatUsd(ref.existing.balance)} — nhập số mới để cập nhật`
+        : 'Nhập tổng số tiền hiện có trong tài khoản để tự tính lời/lỗ';
+      diffEl.textContent = '$0.00';
+      return;
+    }
+
+    const bal = round2(entered);
+    const diff = subUsd(bal, ref.prevBalance);
+    const diffCents = toCents(diff);
+    const pct = ref.prevBalance > 0 ? round2((diff / ref.prevBalance) * 100) : 0;
+
+    if (diffCents > 0) {
+      previewEl.className = 'balance-preview profit';
+      labelEl.textContent = 'Lời trong ngày (tự tính)';
+    } else if (diffCents < 0) {
+      previewEl.className = 'balance-preview loss';
+      labelEl.textContent = 'Lỗ trong ngày (tự tính)';
+    } else {
+      previewEl.className = 'balance-preview neutral';
+      labelEl.textContent = 'Hòa vốn trong ngày';
+    }
+
+    subEl.textContent = `${formatUsd(ref.prevBalance)} → ${formatUsd(bal)} (${formatPct(pct, true)})`;
+    diffEl.textContent = formatSignedUsd(diff);
   }
 
   // =========================================================================
@@ -405,11 +555,14 @@
     $('overviewProgressTrack').setAttribute('aria-valuenow', String(Math.round(m.barProgressPct)));
 
     // 2. Discipline Today card
+    const todayTargetBal = addUsd(m.todayRef.prevBalance, m.dailyTargetUsd);
+    const todayStopBal = Math.max(0, subUsd(m.todayRef.prevBalance, m.dailyStopLossUsd));
+
     $('todayDateLabel').textContent = formatDateVN(m.todayISO);
     $('disciplineTarget').textContent = `+${formatUsd(m.dailyTargetUsd)}`;
-    $('disciplineTargetPct').textContent = `+${set.dailyTargetPct}% vốn đầu tháng`;
+    $('disciplineTargetPct').textContent = `Mục tiêu số dư: ${formatUsd(todayTargetBal)}`;
     $('disciplineStopLoss').textContent = `-${formatUsd(m.dailyStopLossUsd)}`;
-    $('disciplineStopLossPct').textContent = `-${set.dailyStopLossPct}% vốn đầu tháng`;
+    $('disciplineStopLossPct').textContent = `Ngưỡng dừng: ${formatUsd(todayStopBal)}`;
 
     const banner = $('disciplineStatusBanner');
     const icon = $('disciplineStatusIcon');
@@ -420,33 +573,32 @@
     const targetCents = toCents(m.dailyTargetUsd);
     const stopCents = toCents(m.dailyStopLossUsd);
 
-    if (m.todayEntries.length > 0 && targetCents > 0 && todayCents >= targetCents) {
+    if (m.todayRecord && targetCents > 0 && todayCents >= targetCents) {
       banner.className = 'discipline-status hit-profit';
       icon.textContent = '✓';
       title.textContent = 'Đã đạt chỉ tiêu - Ngưng giao dịch';
-      detail.textContent = `Hôm nay: ${formatSignedUsd(m.todayPnl)} (${m.todayEntries.length} lệnh). Bảo toàn lợi nhuận!`;
-    } else if (m.todayEntries.length > 0 && stopCents > 0 && todayCents <= -stopCents) {
+      detail.textContent = `Hôm nay: ${formatSignedUsd(m.todayPnl)} (Số dư: ${formatUsd(m.todayRecord.balance)}). Bảo toàn lợi nhuận!`;
+    } else if (m.todayRecord && stopCents > 0 && todayCents <= -stopCents) {
       banner.className = 'discipline-status hit-loss';
       icon.textContent = '⚠';
       title.textContent = 'Chạm ngưỡng cắt lỗ - Dừng ngay';
-      detail.textContent = `Hôm nay: ${formatSignedUsd(m.todayPnl)} (${m.todayEntries.length} lệnh). Nghỉ ngơi bảo vệ vốn!`;
-    } else if (m.todayEntries.length > 0) {
+      detail.textContent = `Hôm nay: ${formatSignedUsd(m.todayPnl)} (Số dư: ${formatUsd(m.todayRecord.balance)}). Nghỉ ngơi bảo vệ vốn!`;
+    } else if (m.todayRecord) {
       banner.className = 'discipline-status active-day';
       icon.textContent = '◉';
-      title.textContent = `Hôm nay đang ${formatSignedUsd(m.todayPnl)}`;
+      title.textContent = `Hôm nay đang ${formatSignedUsd(m.todayPnl)} (Số dư: ${formatUsd(m.todayRecord.balance)})`;
       const remainToTarget = fromCents(Math.max(0, targetCents - todayCents));
       const remainToStop = fromCents(Math.max(0, todayCents + stopCents));
       detail.textContent = `Còn ${formatUsd(remainToTarget)} đạt target • Cách cắt lỗ ${formatUsd(remainToStop)}`;
     } else {
       banner.className = 'discipline-status neutral';
       icon.textContent = '●';
-      title.textContent = 'Chưa có giao dịch hôm nay';
-      detail.textContent = 'Tuân thủ đúng mốc chốt lãi và cắt lỗ cố định của tháng.';
+      title.textContent = 'Chưa cập nhật số dư hôm nay';
+      detail.textContent = `Mốc so sánh hiện tại: ${formatUsd(m.todayRef.prevBalance)} (${m.todayRef.prevLabel}).`;
     }
 
-    // 3. Quick fill button labels
-    $('btnQuickTarget').textContent = `Chốt lãi (+${formatUsd(m.dailyTargetUsd)})`;
-    $('btnQuickStopLoss').textContent = `Cắt lỗ (-${formatUsd(m.dailyStopLossUsd)})`;
+    // 3. Update live form preview & quick-fill targets
+    updateBalancePreview();
 
     // 4. Calendar Grid
     renderCalendar(m);
@@ -463,7 +615,6 @@
     const month = state.currentMonth.month; // 1..12
 
     const daysInMonth = new Date(year, month, 0).getDate();
-    // Convert JS getDay() (0=Sun..6=Sat) to Mon=0..Sun=6
     const firstDayJs = new Date(year, month - 1, 1).getDay();
     const startOffset = (firstDayJs + 6) % 7;
 
@@ -476,23 +627,21 @@
 
     for (let day = 1; day <= daysInMonth; day++) {
       const iso = `${monthPrefix}${pad2(day)}`;
-      const dayEntries = metrics.byDate[iso] || [];
-      const hasEntries = dayEntries.length > 0;
-      const net = hasEntries ? sumEntriesUsd(dayEntries) : 0;
-      const netCents = toCents(net);
+      const record = metrics.byDate[iso] || null;
 
       let statusClass = 'day-none';
       let pnlText = '—';
-      if (hasEntries) {
+      if (record) {
+        const netCents = toCents(record.pnl);
         if (netCents > 0) statusClass = 'day-profit';
         else if (netCents < 0) statusClass = 'day-loss';
         else statusClass = 'day-flat';
-        pnlText = formatCompactSignedUsd(net);
+        pnlText = formatCompactSignedUsd(record.pnl);
       }
 
       const isToday = iso === metrics.todayISO ? ' today' : '';
       html += `
-        <button type="button" class="cal-cell ${statusClass}${isToday}" data-date="${iso}" aria-label="Ngày ${day}/${month}: ${hasEntries ? formatSignedUsd(net) : 'Chưa giao dịch'}">
+        <button type="button" class="cal-cell ${statusClass}${isToday}" data-date="${iso}" aria-label="Ngày ${day}/${month}: ${record ? `${formatSignedUsd(record.pnl)}, số dư ${formatUsd(record.balance)}` : 'Chưa cập nhật'}">
           <span class="cal-day-num">${day}</span>
           <span class="cal-pnl">${pnlText}</span>
         </button>
@@ -501,7 +650,7 @@
 
     grid.innerHTML = html;
 
-    // Check if there are any entries whose date is outside this calendar month
+    // Entries outside this calendar month
     const otherDates = Object.keys(metrics.byDate)
       .filter((d) => !d.startsWith(monthPrefix))
       .sort();
@@ -512,9 +661,9 @@
       otherWrap.classList.remove('hidden');
       otherList.innerHTML = otherDates
         .map((iso) => {
-          const net = sumEntriesUsd(metrics.byDate[iso]);
-          const cls = net > 0 ? 'text-profit' : net < 0 ? 'text-loss' : '';
-          return `<button type="button" class="chip-btn" data-other-date="${iso}">${formatDateVN(iso)}: <span class="${cls} tabular">${formatSignedUsd(net)}</span></button>`;
+          const rec = metrics.byDate[iso];
+          const cls = rec.pnl > 0 ? 'text-profit' : rec.pnl < 0 ? 'text-loss' : '';
+          return `<button type="button" class="chip-btn" data-other-date="${iso}">${formatDateVN(iso)}: <span class="${cls} tabular">${formatSignedUsd(rec.pnl)}</span></button>`;
         })
         .join('');
     } else {
@@ -524,7 +673,7 @@
   }
 
   // =========================================================================
-  // Day Detail Modal (View / Edit / Delete entries for a specific date)
+  // Day Detail Modal (View / Edit / Delete balance snapshot for a specific date)
   // =========================================================================
   function openDayModal(isoDate) {
     selectedDayISO = isoDate;
@@ -535,38 +684,54 @@
 
   function renderDayModalContent() {
     if (!selectedDayISO) return;
-    const entries = state.currentMonth.entries.filter((e) => e.date === selectedDayISO);
-    const total = sumEntriesUsd(entries);
+    const m = computeCurrentMonthMetrics(state);
+    const record = m.byDate[selectedDayISO] || null;
 
     $('dayModalTitle').textContent = `Ngày ${formatDateVN(selectedDayISO)}`;
     const totalEl = $('dayModalTotal');
-    totalEl.textContent = `Tổng trong ngày: ${formatSignedUsd(total)}`;
-    totalEl.className = 'modal-subtitle tabular ' + (total > 0 ? 'text-profit' : total < 0 ? 'text-loss' : 'text-muted');
-
     const listEl = $('dayEntriesList');
-    if (entries.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">Chưa có giao dịch nào trong ngày này.</div>';
+
+    if (!record) {
+      const ref = getPreviousReferenceForDate(state, selectedDayISO);
+      totalEl.textContent = 'Chưa cập nhật số dư';
+      totalEl.className = 'modal-subtitle text-muted';
+      listEl.innerHTML = `
+        <div class="empty-state">
+          Chưa có số dư nào được lưu cho ngày này.<br>
+          Mốc so sánh gần nhất: <strong>${formatUsd(ref.prevBalance)}</strong> (${escapeHtml(ref.prevLabel)}).
+        </div>
+      `;
+      $('btnAddForSelectedDay').textContent = '+ Nhập số dư cho ngày này';
       return;
     }
 
-    listEl.innerHTML = entries
-      .map((item) => {
-        const cls = item.amount > 0 ? 'text-profit' : item.amount < 0 ? 'text-loss' : '';
-        const noteText = item.note ? escapeHtml(item.note) : 'Không có ghi chú';
-        return `
-          <div class="entry-row">
-            <div class="entry-info">
-              <div class="entry-amt ${cls}">${formatSignedUsd(item.amount)}</div>
-              <div class="entry-note">${noteText}</div>
-            </div>
-            <div class="entry-actions">
-              <button type="button" class="mini-action-btn" data-edit-id="${item.id}">Sửa</button>
-              <button type="button" class="mini-action-btn delete" data-delete-id="${item.id}">Xóa</button>
-            </div>
+    const pnlCls = record.pnl > 0 ? 'text-profit' : record.pnl < 0 ? 'text-loss' : 'text-muted';
+    totalEl.textContent = `Lãi/Lỗ trong ngày: ${formatSignedUsd(record.pnl)} (${formatPct(record.pctVsPrev, true)})`;
+    totalEl.className = `modal-subtitle tabular ${pnlCls}`;
+
+    const noteText = record.note ? escapeHtml(record.note) : 'Không có ghi chú';
+    listEl.innerHTML = `
+      <div class="day-snapshot-card">
+        <div class="snapshot-metrics">
+          <div class="snapshot-box">
+            <span>Số dư cuối ngày</span>
+            <strong class="text-gold tabular">${formatUsd(record.balance)}</strong>
           </div>
-        `;
-      })
-      .join('');
+          <div class="snapshot-box">
+            <span>So với ${escapeHtml(record.prevLabel)}</span>
+            <strong class="tabular">${formatUsd(record.prevBalance)}</strong>
+          </div>
+        </div>
+        <div class="snapshot-footer">
+          <div class="entry-note">${noteText}</div>
+          <div class="entry-actions">
+            <button type="button" class="mini-action-btn" data-edit-id="${record.id}">Sửa</button>
+            <button type="button" class="mini-action-btn delete" data-delete-id="${record.id}">Xóa</button>
+          </div>
+        </div>
+      </div>
+    `;
+    $('btnAddForSelectedDay').textContent = 'Cập nhật lại số dư ngày này';
   }
 
   function startEditEntry(entryId) {
@@ -575,24 +740,11 @@
 
     $('editEntryId').value = entry.id;
     $('editEntryDate').value = entry.date;
-    $('editEntryAmount').value = Math.abs(entry.amount).toFixed(2);
+    $('editEntryBalance').value = entry.balance.toFixed(2);
     $('editEntryNote').value = entry.note || '';
 
-    setEditEntryType(entry.amount < 0 ? 'loss' : 'profit');
     $('editEntryForm').classList.remove('hidden');
-    $('editEntryAmount').focus();
-  }
-
-  function setEntryType(type) {
-    entryType = type === 'loss' ? 'loss' : 'profit';
-    $('btnTypeProfit').classList.toggle('active', entryType === 'profit');
-    $('btnTypeLoss').classList.toggle('active', entryType === 'loss');
-  }
-
-  function setEditEntryType(type) {
-    editEntryType = type === 'loss' ? 'loss' : 'profit';
-    $('btnEditProfit').classList.toggle('active', editEntryType === 'profit');
-    $('btnEditLoss').classList.toggle('active', editEntryType === 'loss');
+    $('editEntryBalance').focus();
   }
 
   // =========================================================================
@@ -616,7 +768,6 @@
     $('projTotalProfit').textContent = formatSignedUsd(proj.totalProfit);
     $('projMultiplier').textContent = `x${formatNumber(proj.multiplier, 2)}`;
 
-    // Sync active state on quick chips
     document.querySelectorAll('.chip-row[data-target]').forEach((row) => {
       const inputEl = $(row.dataset.target);
       const currentNum = parseFloat(inputEl.value);
@@ -625,7 +776,6 @@
       });
     });
 
-    // Render table
     const tbody = $('projTableBody');
     tbody.innerHTML = proj.rows
       .map(
@@ -641,7 +791,6 @@
       )
       .join('');
 
-    // Render SVG Chart
     renderProjectionChart(proj);
   }
 
@@ -674,7 +823,6 @@
     const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ');
     const areaPath = `${linePath} L ${coords[coords.length - 1].x} ${padT + plotH} L ${coords[0].x} ${padT + plotH} Z`;
 
-    // Horizontal gridlines (4 levels)
     const gridSteps = 3;
     let gridSvg = '';
     for (let i = 0; i <= gridSteps; i++) {
@@ -687,7 +835,6 @@
       `;
     }
 
-    // X-axis labels (thin out if many months)
     const maxLabels = 7;
     const step = Math.max(1, Math.ceil(coords.length / maxLabels));
     let xLabelsSvg = '';
@@ -697,7 +844,6 @@
       }
     });
 
-    // Dots (show all when <= 14 points, else start + end)
     let dotsSvg = '';
     coords.forEach((c, idx) => {
       if (coords.length <= 15 || idx === 0 || idx === coords.length - 1) {
@@ -727,7 +873,6 @@
   // Render Tab 3: Lịch sử & Cài đặt
   // =========================================================================
   function renderHistoryAndSettingsTab() {
-    // 1. History list
     const listEl = $('historyList');
     const history = state.history || [];
     $('historyCountPill').textContent = `${history.length} tháng`;
@@ -778,7 +923,6 @@
         .join('');
     }
 
-    // 2. Settings inputs
     $('setStartCapital').value = state.currentMonth.startCapital;
     $('setDailyTargetPct').value = state.settings.dailyTargetPct;
     $('setDailyStopLossPct').value = state.settings.dailyStopLossPct;
@@ -811,55 +955,74 @@
       });
     });
 
-    // Entry Type Toggle (Profit / Loss)
-    $('btnTypeProfit').addEventListener('click', () => setEntryType('profit'));
-    $('btnTypeLoss').addEventListener('click', () => setEntryType('loss'));
-    $('btnEditProfit').addEventListener('click', () => setEditEntryType('profit'));
-    $('btnEditLoss').addEventListener('click', () => setEditEntryType('loss'));
+    // Real-time balance comparison preview on input / date change
+    $('entryBalance').addEventListener('input', updateBalancePreview);
+    $('entryDate').addEventListener('change', updateBalancePreview);
 
-    // Quick Fill Target / Stop Loss buttons
+    // Quick Fill Target / Stop Loss balances
     $('btnQuickTarget').addEventListener('click', () => {
       const m = computeCurrentMonthMetrics(state);
-      setEntryType('profit');
-      $('entryAmount').value = m.dailyTargetUsd.toFixed(2);
-      $('entryAmount').focus();
+      const dateVal = $('entryDate').value || getTodayISO();
+      const ref = getPreviousReferenceForDate(state, dateVal);
+      const targetBalance = addUsd(ref.prevBalance, m.dailyTargetUsd);
+      $('entryBalance').value = targetBalance.toFixed(2);
+      updateBalancePreview();
+      $('entryBalance').focus();
     });
 
     $('btnQuickStopLoss').addEventListener('click', () => {
       const m = computeCurrentMonthMetrics(state);
-      setEntryType('loss');
-      $('entryAmount').value = m.dailyStopLossUsd.toFixed(2);
-      $('entryAmount').focus();
+      const dateVal = $('entryDate').value || getTodayISO();
+      const ref = getPreviousReferenceForDate(state, dateVal);
+      const stopBalance = Math.max(0, subUsd(ref.prevBalance, m.dailyStopLossUsd));
+      $('entryBalance').value = stopBalance.toFixed(2);
+      updateBalancePreview();
+      $('entryBalance').focus();
     });
 
-    // Add PnL Entry Form Submit
+    // Save Daily Balance Snapshot Form Submit
     $('pnlForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const dateVal = $('entryDate').value || getTodayISO();
-      const rawAmount = parseFloat($('entryAmount').value);
+      const rawBal = parseFloat($('entryBalance').value);
       const noteVal = $('entryNote').value.trim().slice(0, 100);
 
-      if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
-        showToast('Vui lòng nhập số tiền USD hợp lệ (> 0).', 'error');
-        $('entryAmount').focus();
+      if (!Number.isFinite(rawBal) || rawBal < 0) {
+        showToast('Vui lòng nhập tổng số dư tài khoản hợp lệ (>= 0).', 'error');
+        $('entryBalance').focus();
         return;
       }
 
-      const signedAmount = entryType === 'loss' ? -round2(rawAmount) : round2(rawAmount);
+      const newBalance = round2(rawBal);
+      const ref = getPreviousReferenceForDate(state, dateVal);
+      const autoPnl = subUsd(newBalance, ref.prevBalance);
 
-      state.currentMonth.entries.push({
-        id: generateId(),
-        date: dateVal,
-        amount: signedAmount,
-        note: noteVal,
-        createdAt: new Date().toISOString()
-      });
+      const existingIdx = state.currentMonth.entries.findIndex((item) => item.date === dateVal);
+      if (existingIdx !== -1) {
+        state.currentMonth.entries[existingIdx] = {
+          ...state.currentMonth.entries[existingIdx],
+          balance: newBalance,
+          note: noteVal || state.currentMonth.entries[existingIdx].note,
+          updatedAt: new Date().toISOString()
+        };
+      } else {
+        state.currentMonth.entries.push({
+          id: generateId(),
+          date: dateVal,
+          balance: newBalance,
+          note: noteVal,
+          updatedAt: new Date().toISOString()
+        });
+      }
 
+      state.currentMonth.entries.sort((a, b) => a.date.localeCompare(b.date));
       saveState(state);
-      $('entryAmount').value = '';
+      $('entryBalance').value = '';
       $('entryNote').value = '';
       renderLiveTab();
-      showToast(`Đã ghi nhận ${formatSignedUsd(signedAmount)} (${formatDateVN(dateVal)})`, 'success');
+
+      const actionWord = existingIdx !== -1 ? 'Cập nhật' : 'Đã lưu';
+      showToast(`${actionWord} số dư ${formatUsd(newBalance)} (${formatSignedUsd(autoPnl)} so với mốc trước)`, autoPnl >= 0 ? 'success' : 'info');
     });
 
     // Calendar Cell Click -> Day Modal
@@ -891,7 +1054,7 @@
         $('editEntryForm').classList.add('hidden');
         renderDayModalContent();
         renderLiveTab();
-        showToast('Đã xóa giao dịch.', 'info');
+        showToast('Đã xóa bản ghi số dư ngày này.', 'info');
       }
     });
 
@@ -905,41 +1068,47 @@
       e.preventDefault();
       const id = $('editEntryId').value;
       const newDate = $('editEntryDate').value;
-      const rawAmount = parseFloat($('editEntryAmount').value);
+      const rawBal = parseFloat($('editEntryBalance').value);
       const newNote = $('editEntryNote').value.trim().slice(0, 100);
 
-      if (!newDate || !Number.isFinite(rawAmount) || rawAmount <= 0) {
-        showToast('Vui lòng nhập ngày và số tiền hợp lệ.', 'error');
+      if (!newDate || !Number.isFinite(rawBal) || rawBal < 0) {
+        showToast('Vui lòng nhập ngày và số dư hợp lệ (>= 0).', 'error');
         return;
       }
 
-      const idx = state.currentMonth.entries.findIndex((item) => item.id === id);
-      if (idx === -1) return;
-
-      const signedAmount = editEntryType === 'loss' ? -round2(rawAmount) : round2(rawAmount);
-      state.currentMonth.entries[idx] = {
-        ...state.currentMonth.entries[idx],
+      const newBalance = round2(rawBal);
+      // Remove edited item and any existing item on target date to avoid duplicates
+      state.currentMonth.entries = state.currentMonth.entries.filter(
+        (item) => item.id !== id && item.date !== newDate
+      );
+      state.currentMonth.entries.push({
+        id,
         date: newDate,
-        amount: signedAmount,
-        note: newNote
-      };
+        balance: newBalance,
+        note: newNote,
+        updatedAt: new Date().toISOString()
+      });
+      state.currentMonth.entries.sort((a, b) => a.date.localeCompare(b.date));
 
       saveState(state);
       selectedDayISO = newDate;
       $('editEntryForm').classList.add('hidden');
       renderDayModalContent();
       renderLiveTab();
-      showToast('Đã cập nhật giao dịch.', 'success');
+      showToast('Đã cập nhật số dư và tự tính lại lời/lỗ.', 'success');
     });
 
-    // Add new entry for selected day from modal
+    // Focus balance form for selected day from modal
     $('btnAddForSelectedDay').addEventListener('click', () => {
       if (selectedDayISO) {
         $('entryDate').value = selectedDayISO;
+        const existing = state.currentMonth.entries.find((e) => e.date === selectedDayISO);
+        $('entryBalance').value = existing ? existing.balance.toFixed(2) : '';
+        updateBalancePreview();
       }
       closeModal('dayModal');
-      $('entryAmount').focus();
-      $('entryAmount').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      $('entryBalance').focus();
+      $('entryBalance').scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
 
     // Close Month Button -> Confirm Modal
@@ -961,7 +1130,6 @@
       const m = computeCurrentMonthMetrics(state);
       const cm = state.currentMonth;
 
-      // Save archived month into history (newest first)
       state.history.unshift({
         id: `month_${Date.now()}`,
         monthIndex: cm.monthIndex,
@@ -981,10 +1149,9 @@
         winrate: m.winrate,
         totalTrades: cm.entries.length,
         closedAt: new Date().toISOString(),
-        entries: cm.entries
+        entries: m.timeline
       });
 
-      // Advance calendar month & set new start capital
       const nextYear = cm.month === 12 ? cm.year + 1 : cm.year;
       const nextCalendarMonth = cm.month === 12 ? 1 : cm.month + 1;
 
@@ -1057,7 +1224,7 @@
     $('btnExportJson').addEventListener('click', () => {
       const payload = {
         app: 'LoiLai',
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         data: state
       };
@@ -1133,6 +1300,7 @@
       saveState(state);
       closeModal('resetModal');
       $('entryDate').value = getTodayISO();
+      $('entryBalance').value = '';
       renderAll();
       showToast('Đã đặt lại toàn bộ dữ liệu về mặc định.', 'info');
     });

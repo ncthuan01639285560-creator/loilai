@@ -117,46 +117,49 @@
           </div>
         </article>
 
-        <!-- 3. Form nhập nhanh Lãi/Lỗ trong ngày -->
+        <!-- 3. Form cập nhật số dư tài khoản trong ngày -->
         <article class="card entry-card">
           <div class="card-header-row">
-            <h3 class="card-title">Ghi nhận Lãi / Lỗ</h3>
-            <span class="card-hint">Có thể nhập nhiều lệnh/ngày</span>
+            <div>
+              <h3 class="card-title">Cập nhật số dư tài khoản</h3>
+              <span class="card-hint" id="entryRefHint">So với mốc trước: $200.00</span>
+            </div>
+            <span class="badge-auto">Tự tính lời/lỗ</span>
           </div>
 
           <form id="pnlForm" class="pnl-form" novalidate>
-            <div class="type-toggle" role="group" aria-label="Loại giao dịch">
-              <button type="button" class="toggle-btn profit active" id="btnTypeProfit" data-type="profit">
-                + Lãi (USD)
-              </button>
-              <button type="button" class="toggle-btn loss" id="btnTypeLoss" data-type="loss">
-                - Lỗ (USD)
-              </button>
-            </div>
-
             <div class="form-row-2">
               <div class="field-group">
                 <label for="entryDate">Ngày giao dịch</label>
                 <input type="date" id="entryDate" required>
               </div>
               <div class="field-group">
-                <label for="entryAmount">Số tiền (USD)</label>
-                <input type="number" id="entryAmount" inputmode="decimal" step="0.01" min="0.01" placeholder="4.00" required>
+                <label for="entryBalance">Tổng tiền hiện có (USD)</label>
+                <input type="number" id="entryBalance" inputmode="decimal" step="0.01" min="0" placeholder="204.00" required>
               </div>
+            </div>
+
+            <!-- Real-time auto-calculated PnL preview -->
+            <div class="balance-preview neutral" id="balancePreview">
+              <div class="preview-left">
+                <span class="preview-label" id="previewLabel">Chênh lệch so với ngày trước</span>
+                <span class="preview-sub" id="previewSub">Nhập tổng số tiền hiện có để tự tính</span>
+              </div>
+              <strong class="preview-diff tabular" id="previewDiff">$0.00</strong>
             </div>
 
             <div class="field-group">
               <label for="entryNote">Ghi chú (tùy chọn)</label>
-              <input type="text" id="entryNote" maxlength="100" placeholder="VD: Long BTC, đạt target sớm...">
+              <input type="text" id="entryNote" maxlength="100" placeholder="VD: Đóng lệnh cuối ngày, đạt target...">
             </div>
 
             <div class="quick-fill-row">
-              <button type="button" class="chip-btn" id="btnQuickTarget">Điền mức chốt lãi</button>
-              <button type="button" class="chip-btn" id="btnQuickStopLoss">Điền mức cắt lỗ</button>
+              <button type="button" class="chip-btn" id="btnQuickTarget">Đạt target ($204.00)</button>
+              <button type="button" class="chip-btn" id="btnQuickStopLoss">Chạm cắt lỗ ($196.00)</button>
             </div>
 
             <button type="submit" class="btn btn-primary btn-block" id="btnSubmitPnl">
-              Lưu giao dịch
+              Lưu số dư &amp; Tự tính lời/lỗ
             </button>
           </form>
         </article>
@@ -445,20 +448,16 @@
 
         <!-- Inline Edit Form (hidden until user taps Edit) -->
         <form id="editEntryForm" class="edit-entry-box hidden" novalidate>
-          <div class="edit-box-title">Chỉnh sửa giao dịch</div>
+          <div class="edit-box-title">Chỉnh sửa số dư ngày này</div>
           <input type="hidden" id="editEntryId">
-          <div class="type-toggle small">
-            <button type="button" class="toggle-btn profit active" id="btnEditProfit" data-type="profit">+ Lãi</button>
-            <button type="button" class="toggle-btn loss" id="btnEditLoss" data-type="loss">- Lỗ</button>
-          </div>
           <div class="form-row-2">
             <div class="field-group">
               <label for="editEntryDate">Ngày</label>
               <input type="date" id="editEntryDate" required>
             </div>
             <div class="field-group">
-              <label for="editEntryAmount">Số tiền (USD)</label>
-              <input type="number" id="editEntryAmount" inputmode="decimal" step="0.01" min="0.01" required>
+              <label for="editEntryBalance">Tổng tiền (USD)</label>
+              <input type="number" id="editEntryBalance" inputmode="decimal" step="0.01" min="0" required>
             </div>
           </div>
           <div class="field-group">
@@ -473,7 +472,7 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-gold-outline btn-block" id="btnAddForSelectedDay">
-          + Thêm giao dịch cho ngày này
+          Nhập / Cập nhật số dư ngày này
         </button>
       </div>
     </div>
