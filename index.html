@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
+  <title>LoiLai — Quản Lý Vốn & Lãi Lỗ</title>
+
+  <!-- PWA & iOS Safari Meta Tags -->
+  <meta name="theme-color" content="#0B0E11">
+  <meta name="description" content="Quản lý vốn giao dịch, ghi nhận lãi/lỗ hàng ngày và dự phóng lãi kép theo tháng.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="LoiLai">
+  <meta name="format-detection" content="telephone=no">
+
+  <link rel="manifest" href="./manifest.json">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+            <rect x="3" y="14" width="3.5" height="7" rx="1" fill="#848E9C"/>
+            <rect x="8.5" y="10" width="3.5" height="11" rx="1" fill="#0ECB81"/>
+            <rect x="14" y="6" width="3.5" height="15" rx="1" fill="#F0B90B"/>
+            <path d="M4 10.5L10 6.5L16 3.5L20.5 2" stroke="#F0B90B" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">LoiLai</h1>
+          <span class="brand-subtitle" id="headerMonthBadge">Tháng 1</span>
+        </div>
+      </div>
+      <div class="header-right">
+        <span class="pill-rule" id="headerRuleBadge">2% / ngày</span>
+      </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="app-main">
+      <!-- ==================== TAB 1: THỰC CHIẾN ==================== -->
+      <section id="tab-live" class="tab-panel active" role="tabpanel" aria-label="Thực chiến">
+        <!-- 1. Khối Tổng quan tháng hiện tại -->
+        <article class="card overview-card">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow">Tháng hiện tại</span>
+              <h2 class="month-title" id="overviewMonthTitle">Tháng 1 - 12/2026</h2>
+            </div>
+            <div class="pnl-badge" id="overviewGrowthBadge">+0.00%</div>
+          </div>
+
+          <div class="hero-capital">
+            <span class="hero-label">Vốn hiện tại</span>
+            <div class="hero-amount tabular" id="overviewCurrentCapital">$200.00</div>
+          </div>
+
+          <div class="overview-stats-grid">
+            <div class="mini-stat">
+              <span class="mini-label">Vốn đầu tháng</span>
+              <strong class="mini-value tabular" id="overviewStartCapital">$200.00</strong>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-label">Tổng Lãi/Lỗ tháng</span>
+              <strong class="mini-value tabular" id="overviewTotalPnl">$0.00</strong>
+            </div>
+          </div>
+
+          <div class="progress-block">
+            <div class="progress-header">
+              <span class="progress-label">Tiến độ mục tiêu tháng (<span id="overviewMonthlyTarget" class="tabular">$120.00</span>)</span>
+              <span class="progress-pct tabular" id="overviewProgressPct">0.0%</span>
+            </div>
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="overviewProgressTrack">
+              <div class="progress-fill" id="overviewProgressFill" style="width: 0%"></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- 2. Thẻ Kỷ luật hôm nay -->
+        <article class="card discipline-card">
+          <div class="card-header-row">
+            <h3 class="card-title">
+              <span class="title-dot gold"></span>
+              Kỷ luật hôm nay
+            </h3>
+            <span class="today-date-label" id="todayDateLabel">--/--/----</span>
+          </div>
+
+          <div class="discipline-grid">
+            <div class="discipline-box profit-box">
+              <span class="discipline-label">Chốt lãi mục tiêu</span>
+              <div class="discipline-amount text-profit tabular" id="disciplineTarget">+$4.00</div>
+              <span class="discipline-sub" id="disciplineTargetPct">+2% vốn đầu tháng</span>
+            </div>
+            <div class="discipline-box loss-box">
+              <span class="discipline-label">Giới hạn cắt lỗ</span>
+              <div class="discipline-amount text-loss tabular" id="disciplineStopLoss">-$4.00</div>
+              <span class="discipline-sub" id="disciplineStopLossPct">-2% vốn đầu tháng</span>
+            </div>
+          </div>
+
+          <div class="discipline-status neutral" id="disciplineStatusBanner">
+            <span class="status-icon" id="disciplineStatusIcon">●</span>
+            <div class="status-copy">
+              <strong id="disciplineStatusTitle">Chưa có giao dịch hôm nay</strong>
+              <span id="disciplineStatusDetail">Giữ vững kỷ luật theo mốc cố định đầu tháng.</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- 3. Form nhập nhanh Lãi/Lỗ trong ngày -->
+        <article class="card entry-card">
+          <div class="card-header-row">
+            <h3 class="card-title">Ghi nhận Lãi / Lỗ</h3>
+            <span class="card-hint">Có thể nhập nhiều lệnh/ngày</span>
+          </div>
+
+          <form id="pnlForm" class="pnl-form" novalidate>
+            <div class="type-toggle" role="group" aria-label="Loại giao dịch">
+              <button type="button" class="toggle-btn profit active" id="btnTypeProfit" data-type="profit">
+                + Lãi (USD)
+              </button>
+              <button type="button" class="toggle-btn loss" id="btnTypeLoss" data-type="loss">
+                - Lỗ (USD)
+              </button>
+            </div>
+
+            <div class="form-row-2">
+              <div class="field-group">
+                <label for="entryDate">Ngày giao dịch</label>
+                <input type="date" id="entryDate" required>
+              </div>
+              <div class="field-group">
+                <label for="entryAmount">Số tiền (USD)</label>
+                <input type="number" id="entryAmount" inputmode="decimal" step="0.01" min="0.01" placeholder="4.00" required>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="entryNote">Ghi chú (tùy chọn)</label>
+              <input type="text" id="entryNote" maxlength="100" placeholder="VD: Long BTC, đạt target sớm...">
+            </div>
+
+            <div class="quick-fill-row">
+              <button type="button" class="chip-btn" id="btnQuickTarget">Điền mức chốt lãi</button>
+              <button type="button" class="chip-btn" id="btnQuickStopLoss">Điền mức cắt lỗ</button>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-block" id="btnSubmitPnl">
+              Lưu giao dịch
+            </button>
+          </form>
+        </article>
+
+        <!-- 4. Lịch giao dịch trong tháng -->
+        <article class="card calendar-card">
+          <div class="card-header-row">
+            <div>
+              <h3 class="card-title">Lịch giao dịch tháng</h3>
+              <span class="card-hint" id="calendarSummaryHint">Bấm vào từng ngày để xem / sửa / xóa</span>
+            </div>
+            <div class="calendar-legend">
+              <span class="legend-item"><i class="dot profit"></i>Lãi</span>
+              <span class="legend-item"><i class="dot loss"></i>Lỗ</span>
+            </div>
+          </div>
+
+          <div class="calendar-weekdays">
+            <span>T2</span>
+            <span>T3</span>
+            <span>T4</span>
+            <span>T5</span>
+            <span>T6</span>
+            <span>T7</span>
+            <span>CN</span>
+          </div>
+
+          <div class="calendar-grid" id="calendarGrid"></div>
+
+          <!-- Entries outside current calendar month (if user logged another month's date) -->
+          <div id="otherMonthEntriesWrap" class="other-entries-wrap hidden">
+            <div class="other-entries-title">Giao dịch khác ngày trong tháng lịch</div>
+            <div id="otherMonthEntriesList" class="other-entries-list"></div>
+          </div>
+        </article>
+
+        <!-- 5. Thẻ Dự kiến tháng sau -->
+        <article class="card next-month-card">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow gold">Ghép lãi theo tháng</span>
+              <h3 class="card-title">Dự kiến tháng sau</h3>
+            </div>
+            <span class="badge-live">Tự động</span>
+          </div>
+
+          <div class="next-month-grid">
+            <div class="next-metric">
+              <span class="next-label">Vốn đầu tháng sau</span>
+              <strong class="next-value tabular" id="nextStartCapital">$200.00</strong>
+            </div>
+            <div class="next-metric">
+              <span class="next-label">Lãi mục tiêu / ngày</span>
+              <strong class="next-value text-profit tabular" id="nextDailyTarget">+$4.00</strong>
+            </div>
+            <div class="next-metric">
+              <span class="next-label">Cắt lỗ / ngày</span>
+              <strong class="next-value text-loss tabular" id="nextDailyStopLoss">-$4.00</strong>
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-gold-outline btn-block" id="btnCloseMonth">
+            Chốt sổ tháng này &amp; Sang tháng mới
+          </button>
+        </article>
+      </section>
+
+      <!-- ==================== TAB 2: DỰ PHÓNG ==================== -->
+      <section id="tab-projection" class="tab-panel" role="tabpanel" aria-label="Dự phóng">
+        <article class="card">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow gold">Lãi kép theo tháng</span>
+              <h2 class="card-title">Mô phỏng tăng trưởng vốn</h2>
+            </div>
+          </div>
+
+          <div class="projection-form">
+            <div class="field-group">
+              <label for="projStartCapital">Vốn ban đầu (USD)</label>
+              <input type="number" id="projStartCapital" inputmode="decimal" step="1" min="1" value="200">
+            </div>
+
+            <div class="field-group">
+              <div class="label-row">
+                <label for="projDailyPct">% Lãi mục tiêu mỗi ngày</label>
+                <span class="label-value tabular" id="projMonthlyRateHint">+60%/tháng</span>
+              </div>
+              <input type="number" id="projDailyPct" inputmode="decimal" step="0.1" min="0.1" max="50" value="2">
+              <div class="chip-row" data-target="projDailyPct">
+                <button type="button" class="chip-btn" data-val="1">1%</button>
+                <button type="button" class="chip-btn" data-val="1.5">1.5%</button>
+                <button type="button" class="chip-btn active" data-val="2">2%</button>
+                <button type="button" class="chip-btn" data-val="3">3%</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="projTradingDays">Số ngày giao dịch mỗi tháng</label>
+              <input type="number" id="projTradingDays" inputmode="numeric" step="1" min="1" max="31" value="30">
+              <div class="chip-row" data-target="projTradingDays">
+                <button type="button" class="chip-btn" data-val="20">20 ngày</button>
+                <button type="button" class="chip-btn" data-val="22">22 ngày</button>
+                <button type="button" class="chip-btn active" data-val="30">30 ngày</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="projMonths">Số tháng dự phóng</label>
+              <input type="number" id="projMonths" inputmode="numeric" step="1" min="1" max="60" value="6">
+              <div class="chip-row" data-target="projMonths">
+                <button type="button" class="chip-btn" data-val="3">3 tháng</button>
+                <button type="button" class="chip-btn active" data-val="6">6 tháng</button>
+                <button type="button" class="chip-btn" data-val="12">12 tháng</button>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Summary KPIs -->
+        <div class="proj-summary-grid">
+          <div class="proj-kpi">
+            <span class="proj-kpi-label">Vốn cuối kỳ</span>
+            <strong class="proj-kpi-value text-gold tabular" id="projFinalCapital">$3,355.44</strong>
+          </div>
+          <div class="proj-kpi">
+            <span class="proj-kpi-label">Tổng tiền lãi</span>
+            <strong class="proj-kpi-value text-profit tabular" id="projTotalProfit">+$3,155.44</strong>
+          </div>
+          <div class="proj-kpi">
+            <span class="proj-kpi-label">Hệ số nhân</span>
+            <strong class="proj-kpi-value tabular" id="projMultiplier">x16.78</strong>
+          </div>
+        </div>
+
+        <!-- SVG Growth Chart -->
+        <article class="card chart-card">
+          <div class="card-header-row">
+            <h3 class="card-title">Đường tăng trưởng vốn</h3>
+            <span class="card-hint">USD qua từng tháng</span>
+          </div>
+          <div class="chart-wrap" id="projChartWrap" aria-label="Biểu đồ tăng trưởng vốn"></div>
+        </article>
+
+        <!-- Projection Table -->
+        <article class="card table-card">
+          <div class="card-header-row">
+            <h3 class="card-title">Bảng chi tiết từng tháng</h3>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tháng</th>
+                  <th>Vốn đầu</th>
+                  <th>Lãi/ngày</th>
+                  <th>Lãi tháng</th>
+                  <th>Vốn cuối</th>
+                </tr>
+              </thead>
+              <tbody id="projTableBody"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ==================== TAB 3: LỊCH SỬ & CÀI ĐẶT ==================== -->
+      <section id="tab-history" class="tab-panel" role="tabpanel" aria-label="Lịch sử và Cài đặt">
+        <!-- 1. Lịch sử các tháng đã chốt -->
+        <article class="card">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow">Hiệu suất thực tế</span>
+              <h2 class="card-title">Lịch sử các tháng đã chốt</h2>
+            </div>
+            <span class="count-pill tabular" id="historyCountPill">0 tháng</span>
+          </div>
+          <div id="historyList" class="history-list"></div>
+        </article>
+
+        <!-- 2. Cài đặt thông số mặc định -->
+        <article class="card">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow gold">Cấu hình quản trị vốn</span>
+              <h3 class="card-title">Thông số tháng hiện tại</h3>
+            </div>
+          </div>
+
+          <form id="settingsForm" class="settings-form" novalidate>
+            <div class="field-group">
+              <label for="setStartCapital">Vốn đầu tháng hiện tại (USD)</label>
+              <input type="number" id="setStartCapital" inputmode="decimal" step="0.01" min="0.01" required>
+              <span class="field-help">Dùng để tính cố định mức Chốt lãi và Cắt lỗ cả tháng này.</span>
+            </div>
+
+            <div class="form-row-2">
+              <div class="field-group">
+                <label for="setDailyTargetPct">% Lãi mục tiêu/ngày</label>
+                <input type="number" id="setDailyTargetPct" inputmode="decimal" step="0.1" min="0.1" max="100" required>
+              </div>
+              <div class="field-group">
+                <label for="setDailyStopLossPct">% Cắt lỗ tối đa/ngày</label>
+                <input type="number" id="setDailyStopLossPct" inputmode="decimal" step="0.1" min="0.1" max="100" required>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="setTargetDays">Số ngày giao dịch mục tiêu / tháng</label>
+              <input type="number" id="setTargetDays" inputmode="numeric" step="1" min="1" max="31" required>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-block">Lưu cài đặt</button>
+          </form>
+        </article>
+
+        <!-- 3. Quản lý dữ liệu -->
+        <article class="card">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow">Sao lưu &amp; Khôi phục</span>
+              <h3 class="card-title">Quản lý dữ liệu (iOS Safe)</h3>
+            </div>
+          </div>
+          <p class="card-desc">
+            Dữ liệu lưu trực tiếp trên trình duyệt thiết bị. Hãy xuất file JSON định kỳ để sao lưu an toàn trên iPhone/iCloud.
+          </p>
+
+          <div class="data-actions">
+            <button type="button" class="btn btn-secondary btn-block" id="btnExportJson">
+              Xuất file sao lưu (.json)
+            </button>
+            <button type="button" class="btn btn-secondary btn-block" id="btnImportJson">
+              Nhập file sao lưu (.json)
+            </button>
+            <input type="file" id="importFileInput" accept="application/json,.json" class="hidden">
+            <button type="button" class="btn btn-danger-outline btn-block" id="btnResetAll">
+              Đặt lại toàn bộ dữ liệu
+            </button>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation Bar (3 Fixed Tabs) -->
+    <nav class="bottom-nav" role="tablist" aria-label="Điều hướng chính">
+      <button type="button" class="nav-item active" role="tab" aria-selected="true" data-tab="tab-live">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 17l6-6 4 4 8-8"/>
+          <path d="M17 7h4v4"/>
+        </svg>
+        <span>Thực chiến</span>
+      </button>
+      <button type="button" class="nav-item" role="tab" aria-selected="false" data-tab="tab-projection">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="12" width="4" height="8" rx="1"/>
+          <rect x="10" y="8" width="4" height="12" rx="1"/>
+          <rect x="17" y="4" width="4" height="16" rx="1"/>
+        </svg>
+        <span>Dự phóng</span>
+      </button>
+      <button type="button" class="nav-item" role="tab" aria-selected="false" data-tab="tab-history">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M12 7v5l3 2"/>
+        </svg>
+        <span>Lịch sử</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- Modal 1: Chi tiết ngày giao dịch (xem / sửa / xóa) -->
+  <div class="modal-backdrop hidden" id="dayModal" role="dialog" aria-modal="true" aria-labelledby="dayModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="dayModalTitle">Ngày --/--/----</h3>
+          <span class="modal-subtitle tabular" id="dayModalTotal">Tổng: $0.00</span>
+        </div>
+        <button type="button" class="icon-close-btn" data-close-modal="dayModal" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="dayEntriesList" class="day-entries-list"></div>
+
+        <!-- Inline Edit Form (hidden until user taps Edit) -->
+        <form id="editEntryForm" class="edit-entry-box hidden" novalidate>
+          <div class="edit-box-title">Chỉnh sửa giao dịch</div>
+          <input type="hidden" id="editEntryId">
+          <div class="type-toggle small">
+            <button type="button" class="toggle-btn profit active" id="btnEditProfit" data-type="profit">+ Lãi</button>
+            <button type="button" class="toggle-btn loss" id="btnEditLoss" data-type="loss">- Lỗ</button>
+          </div>
+          <div class="form-row-2">
+            <div class="field-group">
+              <label for="editEntryDate">Ngày</label>
+              <input type="date" id="editEntryDate" required>
+            </div>
+            <div class="field-group">
+              <label for="editEntryAmount">Số tiền (USD)</label>
+              <input type="number" id="editEntryAmount" inputmode="decimal" step="0.01" min="0.01" required>
+            </div>
+          </div>
+          <div class="field-group">
+            <label for="editEntryNote">Ghi chú</label>
+            <input type="text" id="editEntryNote" maxlength="100" placeholder="Ghi chú...">
+          </div>
+          <div class="modal-actions-row">
+            <button type="button" class="btn btn-secondary" id="btnCancelEdit">Hủy</button>
+            <button type="submit" class="btn btn-primary">Cập nhật</button>
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-gold-outline btn-block" id="btnAddForSelectedDay">
+          + Thêm giao dịch cho ngày này
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 2: Xác nhận Chốt sổ tháng -->
+  <div class="modal-backdrop hidden" id="closeMonthModal" role="dialog" aria-modal="true" aria-labelledby="closeMonthModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title" id="closeMonthModalTitle">Chốt sổ &amp; Sang tháng mới</h3>
+        <button type="button" class="icon-close-btn" data-close-modal="closeMonthModal" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-text">
+          Kết quả tháng hiện tại sẽ được lưu vào <strong>Lịch sử</strong>. Vốn hiện tại sẽ trở thành <strong>Vốn đầu tháng</strong> của tháng tiếp theo.
+        </p>
+        <div class="confirm-summary" id="closeMonthSummary"></div>
+      </div>
+      <div class="modal-footer modal-actions-row">
+        <button type="button" class="btn btn-secondary" data-close-modal="closeMonthModal">Để sau</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmCloseMonth">Xác nhận chốt sổ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Xác nhận 2 bước Đặt lại toàn bộ dữ liệu -->
+  <div class="modal-backdrop hidden" id="resetModal" role="dialog" aria-modal="true" aria-labelledby="resetModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 class="modal-title text-loss" id="resetModalTitle">Đặt lại toàn bộ dữ liệu</h3>
+        <button type="button" class="icon-close-btn" data-close-modal="resetModal" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="resetStep1">
+          <p class="modal-text">
+            <strong>Bước 1/2:</strong> Hành động này sẽ xóa sạch tất cả giao dịch tháng hiện tại, lịch sử các tháng đã chốt và đưa cài đặt về mặc định (<code>$200</code>, <code>2%/ngày</code>).
+          </p>
+          <p class="modal-text muted">Khuyên dùng: Hãy xuất file sao lưu JSON trước khi đặt lại.</p>
+        </div>
+        <div id="resetStep2" class="hidden">
+          <p class="modal-text">
+            <strong>Bước 2/2 (Xác nhận cuối):</strong> Bạn chắc chắn muốn xóa vĩnh viễn toàn bộ dữ liệu? Nhập <strong>XOA</strong> vào ô bên dưới để xác nhận.
+          </p>
+          <div class="field-group">
+            <input type="text" id="resetConfirmInput" placeholder="Nhập XOA để xác nhận" autocomplete="off" autocapitalize="characters">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer modal-actions-row">
+        <button type="button" class="btn btn-secondary" data-close-modal="resetModal">Hủy</button>
+        <button type="button" class="btn btn-danger" id="btnResetNext">Tiếp tục</button>
+        <button type="button" class="btn btn-danger hidden" id="btnResetConfirmFinal" disabled>Xóa toàn bộ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
